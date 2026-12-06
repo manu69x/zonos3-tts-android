@@ -1,0 +1,26 @@
+<resources>
+    <string name="app_name">Zonos3 TTS</string>
+
+    <string name="notif_ready_title">Zonos3 TTS engine active</string>
+    <string name="notif_ready_text">On-device neural voices, no network needed</string>
+    <string name="notif_synth_title">Speech synthesis</string>
+
+    <string name="card_models">Models</string>
+    <string name="models_missing_hint">Download the model files (or copy them over adb — see the README). Downloads land in the app folder; the first synthesis starts after both files are present.</string>
+    <string name="download_backbone">Download backbone (663 MB, from Hugging Face)</string>
+    <string name="download_vocoder">Download vocoder (383 MB, from GitHub releases)</string>
+    <string name="open_system_tts_settings">Open system Text-to-speech settings</string>
+
+    <string name="card_voices">Voices</string>
+    <string name="custom_voice_hint">To clone a voice, create its reference-codes file with the upstream tools and push it over adb into voices/&lt;language&gt;/ inside the models folder — see the README, "Cloning a voice".</string>
+    <string name="test_engine">Open engine self-test</string>
+
+    <string name="card_diagnostics">Diagnostics</string>
+    <string name="show_diagnostics">Show logs</string>
+    <string name="clear_diagnostics">Clear logs</string>
+    <string name="battery_settings">Battery optimization exemption</string>
+    <string name="help_footer">The engine keeps a permanent notification so the system does not kill it between requests. If an app cannot find the voices, switch the system Text-to-speech engine to Zonos3 TTS and reopen the app.</string>
+
+    <string name="test_title">Engine self-test</string>
+    <string name="test_run">Synthesize and play</string>
+</resources>

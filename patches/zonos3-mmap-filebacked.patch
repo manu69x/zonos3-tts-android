@@ -1,0 +1,211 @@
+From: zonos3-tts-android
+Subject: [PATCH] core: file-backed (mmap) backbone loading, opt-in via ZONOS3_MMAP
+
+zonos3_model_load maps the GGUF read-only and points tensor data into the mapping
+when ZONOS3_MMAP=1 (set by the Android JNI): pages become clean file-backed pages the
+kernel can evict and re-read from flash, instead of anonymous memory compressed into
+zRam (which froze Android devices on the first request after idle). Under mmap the
+CPU repack of quantized tensors and the q8 logits-head copy are skipped (generic
+quantized kernels instead: within ~5% on the tested device).
+
+--- a/servers/ggml/src/zonos3.cpp
++++ b/servers/ggml/src/zonos3.cpp
+@@ -11,6 +11,14 @@
+ #include <algorithm>
+ #include <set>
+ 
++#ifndef _WIN32
++#include <fcntl.h>
++#include <unistd.h>
++#include <errno.h>
++#include <sys/stat.h>
++#include <sys/mman.h>
++#endif
++
+ // True when CPU extra buffer type `buft` has kernels for `w` as the weight of the op the graph runs
+ // on it: MUL_MAT_ID for expert stacks, MUL_MAT otherwise. src1 is F32, as in every backbone matmul.
+ static bool cpu_extra_buft_supports(ggml_backend_dev_t dev, ggml_backend_buffer_type_t buft,
+@@ -228,10 +236,23 @@ bool zonos3_model_load(zonos3_model & m, const char * path, bool use_gpu) {
+             ggml_backend_dev_backend_reg(dev), "ggml_backend_dev_get_extra_bufts");
+         if (get_extra) for (ggml_backend_buffer_type_t * b = get_extra(dev); b && *b; ++b) extra_bufts.push_back(*b);
+     }
++    // ZONOS3_MMAP=1: mappa il GGUF read-only e punta i pesi nel mapping — pagine
++    // file-backed clean che il kernel evicta e rilegge da flash, invece di memoria
++    // anonima che zRam comprime (lo swap-storm visto su Android al primo TTS dopo
++    // idle). Richiede pesi intatti nel mapping, quindi: niente repack CPU (kernel
++    // quantizzati generici) e testa logits che resta come sta nel file.
++    // Default OFF: solo chi lo attiva accetta il trade-off velocita'/RAM.
++    bool use_mmap = false;
++#ifndef _WIN32
++    {
++        const char * e = getenv("ZONOS3_MMAP");
++        use_mmap = e && e[0] == '1' && !m.is_gpu;
++    }
++#endif
+     // Quantized checkpoints (general.file_type not F32/F16, e.g. backbone-ptq.gguf) run their F16 logits head as q8_0,
+     // quantized here at load: half the bytes of the largest per-step matmul. Full-precision checkpoints keep F16.
+     ggml_tensor * q8_head = nullptr;
+-    {
++    if (!use_mmap) {
+         const int64_t ft = gguf_find_key(gf, "general.file_type");
+         const bool quantized_file = ft >= 0 && gguf_get_kv_type(gf, ft) == GGUF_TYPE_UINT32 && gguf_get_val_u32(gf, ft) > 1;
+         ggml_tensor * t = ggml_get_tensor(meta, "output.weight");
+@@ -251,7 +272,7 @@ bool zonos3_model_load(zonos3_model & m, const char * path, bool use_gpu) {
+         const std::string name = ggml_get_name(t);
+         const bool rows_table = name.compare(0, 11, "audio_embd.") == 0 || name.compare(0, 10, "cond_embd.") == 0 ||
+                                 name == "text_embd.weight";
+-        if (ggml_is_quantized(t->type) && !rows_table) {
++        if (ggml_is_quantized(t->type) && !rows_table && !use_mmap) {
+             static const char suffix[] = "_exps.weight";
+             const size_t sl = sizeof(suffix) - 1;
+             const bool expert_stack = name.size() >= sl && name.compare(name.size() - sl, sl, suffix) == 0;
+@@ -263,42 +284,93 @@ bool zonos3_model_load(zonos3_model & m, const char * path, bool use_gpu) {
+         if (g == groups.end()) { groups.push_back({buft, {}}); g = groups.end() - 1; }
+         g->second.push_back(t);
+     }
+-    for (auto & group : groups) {
+-        if (group.second.empty()) continue;
+-        ggml_backend_buffer_t buffer = ggml_backend_buft_alloc_buffer_n(group.first, group.second.data(), (int) group.second.size());
+-        if (!buffer) {
+-            fprintf(stderr, "zonos3: weight allocation failed (%s)\n", ggml_backend_buft_name(group.first));
+-            return fail();
++    // ---- weights: mmap (ZONOS3_MMAP=1, opt-in), buffered copy otherwise ----
++    // under use_mmap i pesi restano nel mapping file-backed (clean, evictable senza
++    // zRam); repack CPU e conversione q8 della testa sono gia' stati disattivati,
++    // quindi il grouping produce un solo gruppo sul buft di default.
++    bool mmap_used = false;
++#ifndef _WIN32
++    if (use_mmap) {
++        // il grouping sopra, con use_mmap, non assegna nulla fuori dal buft di
++        // default: un solo gruppo e nessun tensore repackato -> tutto mappabile
++        {
++            int fd = open(path, O_RDONLY);
++            struct stat st {};
++            void * mm = MAP_FAILED;
++            if (fd >= 0 && fstat(fd, &st) == 0 && st.st_size > 0)
++                mm = mmap(nullptr, (size_t) st.st_size, PROT_READ, MAP_PRIVATE, fd, 0);
++            if (fd >= 0) close(fd);   // the mapping keeps the file alive
++            if (mm != MAP_FAILED) {
++                m.mm_addr = mm;
++                m.mm_size = (size_t) st.st_size;
++                m.bufs_w.push_back(ggml_backend_cpu_buffer_from_ptr(mm, m.mm_size));
++                mmap_used = true;
++            } else {
++                fprintf(stderr, "zonos3: mmap failed (%s), falling back to buffered load\n", strerror(errno));
++            }
+         }
+-        m.bufs_w.push_back(buffer);
+-        if (group.first != m.buft) {
+-            fprintf(stderr, "zonos3: %s weights: %zu tensors, %.1f MiB\n", ggml_backend_buft_name(group.first),
+-                    group.second.size(), ggml_backend_buffer_get_size(buffer) / 1048576.0);
++    }
++#endif
++    if (!mmap_used) {
++        for (auto & group : groups) {
++            if (group.second.empty()) continue;
++            ggml_backend_buffer_t buffer = ggml_backend_buft_alloc_buffer_n(group.first, group.second.data(), (int) group.second.size());
++            if (!buffer) {
++                fprintf(stderr, "zonos3: weight allocation failed (%s)\n", ggml_backend_buft_name(group.first));
++                return fail();
++            }
++            m.bufs_w.push_back(buffer);
++            if (group.first != m.buft) {
++                fprintf(stderr, "zonos3: %s weights: %zu tensors, %.1f MiB\n", ggml_backend_buft_name(group.first),
++                        group.second.size(), ggml_backend_buffer_get_size(buffer) / 1048576.0);
++            }
+         }
+     }
+-    FILE * f = fopen(path, "rb");
+-    if (!f) { fprintf(stderr, "zonos3: cannot reopen '%s'\n", path); return fail(); }
+     std::vector<char> buffer;
+     size_t total = 0;
+-    for (ggml_tensor * t = ggml_get_first_tensor(meta); t; t = ggml_get_next_tensor(meta, t)) {
+-        const int64_t id = gguf_find_tensor(gf, ggml_get_name(t));
+-        const size_t n = t == q8_head ? (size_t) ggml_nelements(t) * sizeof(ggml_fp16_t) : ggml_nbytes(t);
+-        buffer.resize(n);
+-        if (id < 0 || fseeko(f, gguf_get_data_offset(gf) + gguf_get_tensor_offset(gf, id), SEEK_SET) ||
+-            fread(buffer.data(), 1, n, f) != n) {
+-            fprintf(stderr, "zonos3: cannot read tensor '%s'\n", ggml_get_name(t)); ok = false; break;
++    if (mmap_used) {
++        const size_t data_off = gguf_get_data_offset(gf);
++        const size_t aln = ggml_backend_buft_get_alignment(m.buft);
++        ggml_backend_buffer_t wbuf = m.bufs_w.back();
++        for (ggml_tensor * t = ggml_get_first_tensor(meta); t; t = ggml_get_next_tensor(meta, t)) {
++            const int64_t id = gguf_find_tensor(gf, ggml_get_name(t));
++            if (id < 0) { fprintf(stderr, "zonos3: cannot read tensor '%s'\n", ggml_get_name(t)); ok = false; break; }
++            const size_t off = data_off + gguf_get_tensor_offset(gf, id);
++            if (off + ggml_nbytes(t) > m.mm_size) {
++                fprintf(stderr, "zonos3: tensor '%s' beyond mmap window\n", ggml_get_name(t)); ok = false; break;
++            }
++            t->buffer = wbuf;
++            t->data = (char *) m.mm_addr + off;
++            if (((uintptr_t) t->data) % aln != 0) {
++                fprintf(stderr, "zonos3: tensor '%s' mmap pointer not %zu-byte aligned\n", ggml_get_name(t), aln);
++                ok = false; break;
++            }
++            m.tensors.emplace(ggml_get_name(t), t);
++            total += ggml_nbytes(t);
+         }
+-        if (t == q8_head) {
+-            std::vector<float> head(ggml_nelements(t));
+-            ggml_fp16_to_fp32_row((const ggml_fp16_t *) buffer.data(), head.data(), (int64_t) head.size());
+-            buffer.resize(ggml_nbytes(t));
+-            ggml_quantize_chunk(GGML_TYPE_Q8_0, head.data(), buffer.data(), 0, ggml_nrows(t), t->ne[0], nullptr);
++    } else {
++        FILE * f = fopen(path, "rb");
++        if (!f) { fprintf(stderr, "zonos3: cannot reopen '%s'\n", path); return fail(); }
++        for (ggml_tensor * t = ggml_get_first_tensor(meta); t; t = ggml_get_next_tensor(meta, t)) {
++            const int64_t id = gguf_find_tensor(gf, ggml_get_name(t));
++            const size_t n = t == q8_head ? (size_t) ggml_nelements(t) * sizeof(ggml_fp16_t) : ggml_nbytes(t);
++            buffer.resize(n);
++            if (id < 0 || fseeko(f, gguf_get_data_offset(gf) + gguf_get_tensor_offset(gf, id), SEEK_SET) ||
++                fread(buffer.data(), 1, n, f) != n) {
++                fprintf(stderr, "zonos3: cannot read tensor '%s'\n", ggml_get_name(t)); ok = false; break;
++            }
++            if (t == q8_head) {
++                std::vector<float> head(ggml_nelements(t));
++                ggml_fp16_to_fp32_row((const ggml_fp16_t *) buffer.data(), head.data(), (int64_t) head.size());
++                buffer.resize(ggml_nbytes(t));
++                ggml_quantize_chunk(GGML_TYPE_Q8_0, head.data(), buffer.data(), 0, ggml_nrows(t), t->ne[0], nullptr);
++            }
++            ggml_backend_tensor_set(t, buffer.data(), 0, ggml_nbytes(t));
++            m.tensors.emplace(ggml_get_name(t), t);
++            total += ggml_nbytes(t);
+         }
+-        ggml_backend_tensor_set(t, buffer.data(), 0, ggml_nbytes(t));
+-        m.tensors.emplace(ggml_get_name(t), t);
+-        total += ggml_nbytes(t);
++        fclose(f);
+     }
+-    fclose(f);
+     gguf_free(gf); gf = nullptr;
+     if (!ok) return fail();
+     std::set<std::string> consumed;
+@@ -387,6 +459,9 @@ void zonos3_model_free(zonos3_model & m) {
+     if (m.buf_mask) ggml_backend_buffer_free(m.buf_mask);
+     if (m.ctx_mask) ggml_free(m.ctx_mask);
+     for (ggml_backend_buffer_t b : m.bufs_w) ggml_backend_buffer_free(b);
++#ifndef _WIN32
++    if (m.mm_addr) munmap(m.mm_addr, m.mm_size);
++#endif
+     if (m.ctx_w) ggml_free(m.ctx_w);
+     if (m.backend) ggml_backend_free(m.backend);
+     m = zonos3_model();
+
+--- a/servers/ggml/src/zonos3.h
++++ b/servers/ggml/src/zonos3.h
+@@ -76,6 +76,14 @@ struct zonos3_model {
+     std::vector<ggml_backend_buffer_t> bufs_w;  // weights: default buffer type first, then CPU extra types (AMX, CPU_REPACK, ...)
+     std::map<std::string, ggml_tensor *> tensors;
+     bool is_gpu = false;
++    // mmap-backed weights (ZONOS3_MMAP): the GGUF file is mapped read-only and the
++    // weight tensors point into it. Pages become clean file-backed memory the kernel
++    // can evict and re-read from flash under pressure, instead of anonymous memory
++    // that zRam compresses (multi-GB swap-in storms after idle). Non-null only when
++    // the mmap path was taken (CPU, non-quantized checkpoint, no repack groups);
++    // owned here: munmap() in zonos3_model_free.
++    void * mm_addr = nullptr;
++    size_t mm_size = 0;
+     ggml_context * ctx_mask = nullptr;
+     ggml_backend_buffer_t buf_mask = nullptr;
+     // Skipping a layer omits its two sources from the Full AttnRes bank.

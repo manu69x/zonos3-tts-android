@@ -1,0 +1,26 @@
+# build artifacts
+build/
+app/build/
+.gradle/
+local.properties
+app/src/main/jniLibs/
+
+# model files must not be committed (up to GBs, Apache-2.0, downloaded at setup)
+*.gguf
+*.onnx
+*.onnx.data
+app/src/main/assets/models/
+
+# imported / cloned voices and diagnostics
+*.codes.npy.bak
+*.wav
+!app/src/main/res/**.wav
+
+# IDE
+.idea/
+*.iml
+.vscode/
+
+# OS
+.DS_Store
+Thumbs.db

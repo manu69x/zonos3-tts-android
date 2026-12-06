@@ -1,0 +1,43 @@
+plugins {
+    id 'com.android.application'
+}
+
+android {
+    namespace 'it.zonos3tts'
+    compileSdk 36
+    ndkVersion '27.2.12479018'
+    defaultConfig {
+        applicationId 'it.zonos3tts'
+        minSdk 28
+        targetSdk 36
+        versionCode 2
+        versionName '0.1.0-alpha'
+    }
+    buildTypes {
+        release {
+            minifyEnabled false
+            signingConfig signingConfigs.debug   // alpha: same key on every install
+            debuggable false
+        }
+    }
+    packagingOptions {
+        jniLibs { useLegacyPackaging true }   // uncompressed mmap-able .so files
+    }
+    compileOptions {
+        sourceCompatibility JavaVersion.VERSION_17
+        targetCompatibility JavaVersion.VERSION_17
+    }
+}
+
+dependencies {
+    constraints {
+        implementation('org.jetbrains.kotlin:kotlin-stdlib-jdk8:1.8.22') {
+            because 'kotlin-stdlib-jdk8 is now part of kotlin-stdlib (duplicate class with appcompat transitive deps)'
+        }
+        implementation('org.jetbrains.kotlin:kotlin-stdlib-jdk7:1.8.22') {
+            because 'same as above for jdk7'
+        }
+    }
+    implementation 'androidx.appcompat:appcompat:1.7.0'
+    implementation 'com.google.android.material:material:1.12.0'
+}

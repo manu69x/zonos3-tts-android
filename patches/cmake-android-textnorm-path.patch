@@ -1,0 +1,20 @@
+From: zonos3-tts-android
+Subject: [PATCH] cmake: locate the Android textnorm static library under the cargo triple
+
+When building for Android, cargo with CARGO_BUILD_TARGET writes artifacts under
+aarch64-linux-android/: point TEXTNORM_LIB there.
+
+--- a/servers/ggml/CMakeLists.txt
++++ b/servers/ggml/CMakeLists.txt
+@@ -211,7 +211,10 @@ if (NOT EXISTS ${TEXTNORM_DIR}/Cargo.toml)
+ endif()
+ set(TEXTNORM_TARGET_DIR ${CMAKE_CURRENT_BINARY_DIR}/textnorm)
+ # One cargo profile for every CMake config: the grammars are slow unoptimized and debug info is not needed here.
+-if (WIN32)
++if (ANDROID)
++    # cross target via CARGO_BUILD_TARGET env: artifacts land in the triple subdir
++    set(TEXTNORM_LIB ${TEXTNORM_TARGET_DIR}/aarch64-linux-android/release/libzyphra_textnorm.a)
++elseif (WIN32)
+     set(TEXTNORM_LIB ${TEXTNORM_TARGET_DIR}/release/zyphra_textnorm.lib)
+ else()
+     set(TEXTNORM_LIB ${TEXTNORM_TARGET_DIR}/release/libzyphra_textnorm.a)
