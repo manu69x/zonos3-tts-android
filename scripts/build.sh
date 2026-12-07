@@ -81,6 +81,19 @@ if [ "${SKIP_FETCH:-0}" != 1 ]; then
 fi
 SERVER=$WORK/upstream/servers/ggml
 
+# ---------------------------------------------------------------- patches (idempotent)
+# git apply --reverse --check succeeds exactly when the patch is already in the tree,
+# which makes this step safe to re-run after a SKIP_FETCH=1 iteration.
+log "applying patches/"
+for patch in "$ROOT"/patches/*.patch; do
+    if git -C "$WORK/upstream" apply --reverse --check "$patch" 2>/dev/null; then
+        echo "already applied: $(basename "$patch")"
+    else
+        git -C "$WORK/upstream" apply "$patch"
+        echo "applied: $(basename "$patch")"
+    fi
+done
+
 # ---------------------------------------------------------------- core (ZONOS3-Mini for arm64)
 # CPU only: no Vulkan backend, so no shader compiler or Vulkan headers are needed.
 # The text normalizer is a Rust library with fat link-time optimization: its build alone

@@ -182,7 +182,6 @@ public class ZonosTtsService extends TextToSpeechService {
                         v.language(null, cat.deviceLang) != null ? v.language(null, cat.deviceLang) : "en_us");
                 final Locale loc = l != null ? l.locale() : Locale.US;
                 final HashSet<String> features = new HashSet<>();
-                if (v.builtin) features.add(Voice.FEATURE_HQ);
                 out.add(new Voice(v.name, loc, Voice.QUALITY_HIGH, Voice.LATENCY_NORMAL,
                         false /* requires no network */, features));
             }
@@ -204,6 +203,10 @@ public class ZonosTtsService extends TextToSpeechService {
     }
 
     @Override public int onLoadVoice(String voiceName) { return onIsValidVoiceName(voiceName); }
+
+    /** The client stopped listening: any queued group still being produced is discarded
+     *  by the request-generation check, and the already-produced audio is not played. */
+    @Override protected void onStop() { stopped.set(true); }
 
     // ---------------------------------------------------------------- synthesis
 
