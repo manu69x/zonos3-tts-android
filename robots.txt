@@ -1,0 +1,3 @@
+User-agent: *
+Allow: /
+Sitemap: https://manu69x.github.io/zonos3-tts-android/sitemap.xml
