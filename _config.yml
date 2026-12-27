@@ -1,0 +1,5 @@
+theme: jekyll-theme-primer
+title: "Zonos3 TTS — Offline Android TTS Engine"
+description: "Zonos3 TTS for Android is a free, offline, on-device neural text-to-speech (TTS) engine app: 30 voices in 10 languages, 43-language text normalization, voice cloning and an optional Qualcomm Hexagon NPU vocoder. APK download, open source."
+lang: en-US
+show_downloads: false

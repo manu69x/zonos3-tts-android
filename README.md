@@ -1,10 +1,19 @@
 # Zonos3 TTS for Android
 
-**An offline, on-device neural text-to-speech engine for Android 16**, built on
+<p align="center">
+  <img src="docs/og-banner.png" alt="Zonos3 TTS for Android — free offline on-device neural text-to-speech engine app" width="720">
+</p>
+
+**Zonos3 TTS for Android is a free, offline, on-device neural text-to-speech (TTS) engine app**
+(Android 9+, tested on Android 16), built on
 [Zyphra's open-source ZONOS3-Mini](https://github.com/Zyphra/ZONOS3-Mini) (800M-parameter
-MoE, ~100M active per token). It installs as a *system TTS engine*: any app that can speak —
-screen readers, e-book readers, launchers, accessibility tools — can use its voices, with no
-network access at all.
+MoE, ~100M active per token). It installs as the Android *system TTS engine*: any app that can
+speak — screen readers, e-book readers, launchers, accessibility tools — can use its voices,
+with no network access at all.
+
+**Download:** [APK v0.2.0-alpha](https://github.com/manu69x/zonos3-tts-android/releases/download/v0.2.0-alpha/zonos3-tts-v0.2.0-alpha.apk)
+· [Releases](https://github.com/manu69x/zonos3-tts-android/releases) ·
+[Source code](https://github.com/manu69x/zonos3-tts-android)
 
 - **30 bundled voices in 10 languages** (the official Zonos3 default voice set), and
   **text normalization in 43 languages** (numbers, dates, units → spoken form)
@@ -33,8 +42,9 @@ network access at all.
 8. [Building from source](#building-from-source)
 9. [Model files](#model-files)
 10. [Troubleshooting](#troubleshooting)
-11. [Roadmap](#roadmap)
-12. [License and credits](#license-and-credits)
+11. [FAQ](#frequently-asked-questions-faq)
+12. [Roadmap](#roadmap)
+13. [License and credits](#license-and-credits)
 
 ---
 
@@ -459,6 +469,65 @@ SNR on reference codes; the app fades phrase tails, which masks the residual dif
   usually means the QAIRT libraries were not staged: put them in `qnn-runtime/` and rebuild.
 - **Diagnostics** — the setup screen shows the tail of `debug.log` and `timing.log`
   (also at `/sdcard/Android/data/it.zonos3tts/files/`); both rotate at 4 MB.
+
+## Frequently asked questions (FAQ)
+
+### What is Zonos3 TTS for Android?
+Zonos3 TTS for Android is a free, open-source, offline text-to-speech (TTS) app and Android
+system TTS engine built on Zyphra's ZONOS3-Mini neural model. It speaks 30 bundled voices in
+10 languages, normalizes text in 43 languages and supports voice cloning. Because it
+registers as an Android `TextToSpeechService`, any app that can speak can use it — screen
+readers, e-book readers, accessibility tools, navigation, and so on.
+
+### How do I install Zonos3 TTS on my Android phone?
+Download `zonos3-tts-v0.2.0-alpha.apk` from the [releases page](https://github.com/manu69x/zonos3-tts-android/releases/tag/v0.2.0-alpha),
+open it on the phone and allow installs from the file manager or browser if asked. Open the
+app, download the two model files from the **Models** card (or push them over adb), then
+select **Zonos3 TTS** in Settings → Accessibility → Text-to-speech output. Full steps are in
+the [Installation](#installation) section.
+
+### Is Zonos3 TTS free? Is there a Google Play version?
+Yes, it is free and open source (MIT for the app code; Apache-2.0 for the ZONOS3-Mini model
+weights). There is no Google Play listing at the moment: the APK is distributed directly
+from this repository's releases page, signed with a self-signed key (alpha).
+
+### Does Zonos3 TTS work offline? Does it need an account?
+Yes, it works entirely offline. The app does not even hold the `INTERNET` permission: no
+cloud, no account, no telemetry. Only the initial model download (handled by Android's
+download manager) or the optional NPU context files need a way to get files onto the phone.
+
+### Which Android versions and devices are supported?
+The APK requires Android 9 (API 28) or newer, arm64-v8a. It was developed and measured on
+Android 16 (API 36) on a Snapdragon 8 Elite (SM8750) phone; other recent 8-core ARM64 phones
+with at least 6 GB of free RAM should work, but are untested. The optional Hexagon NPU
+vocoder requires a Qualcomm Hexagon V79 SoC and SoC-specific DSP context binaries.
+
+### Which languages and voices are included?
+30 bundled voices in 10 languages (English US/GB, Italian, French, German, Spanish,
+Portuguese, Hindi, Korean, Chinese, Telugu) plus text normalization for 43 languages. You
+can also import your own cloned voice. See [Languages and voices](#languages-and-voices).
+
+### Can I clone my own voice?
+Yes. Prepare 10–60 seconds of clean speech, encode it into a `.codes.npy` reference file with
+the upstream tools, and import it from the app's **Voices** card (no adb needed). See
+[Cloning a voice](#cloning-a-voice). Only clone your own voice or voices you have permission
+to use.
+
+### Does Zonos3 TTS need root? Does it use the NPU?
+No root and no custom kernel are needed. By default the neural vocoder runs on the CPU
+through ONNX Runtime; on supported Qualcomm Snapdragon devices you can flip the **NPU (DSP)
+acceleration** switch to run the vocoder on the Hexagon DSP (QAIRT/QNN), about 6× faster per
+chunk. If the NPU is unavailable the app falls back to the CPU automatically.
+
+### Why is the first sentence slower, and why does the engine keep a notification?
+The first synthesis loads the model and builds a voice prefix cache (a few seconds);
+following sentences are much faster. A permanent notification keeps the Android foreground
+service alive so vendor ROMs do not kill the TTS engine between requests.
+
+### Where can I report bugs or request features?
+Open an issue on the [GitHub issue tracker](https://github.com/manu69x/zonos3-tts-android/issues).
+Please include the phone model, Android version and the sentence that triggered the problem
+if it is synthesis-related.
 
 ## Roadmap
 
