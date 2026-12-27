@@ -8,7 +8,7 @@
     <string name="card_engine">Engine</string>
     <string name="engine_caption">Every sentence is synthesized on the phone. Pick where the vocoder runs: the CPU (ONNX Runtime) or the NPU (Qualcomm Hexagon DSP).</string>
     <string name="npu_switch">NPU (DSP) acceleration</string>
-    <string name="npu_status_on">NPU ready — the vocoder runs on the Hexagon DSP (about 2× faster per chunk).</string>
+    <string name="npu_status_on">NPU ready — the vocoder runs on the Hexagon DSP (about 6× faster per chunk).</string>
     <string name="npu_status_off">NPU off — the vocoder runs on the CPU.</string>
     <string name="npu_missing">NPU selected, but the DSP context binaries are missing: put zac_sub9_rope.bin and zac_head_v2.bin into models/npu (see the README). Synthesis uses the CPU until then.</string>
     <string name="npu_models_ok">NPU context binaries present in models/npu.</string>
