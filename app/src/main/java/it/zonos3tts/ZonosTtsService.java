@@ -375,10 +375,13 @@ public class ZonosTtsService extends TextToSpeechService {
         }
     }
 
-    /** Sentences (., !, ?, ; and the CJK equivalents), grouped to bound latency. */
+    /** Sentences (., !, ?, ; and the CJK equivalents), grouped to bound latency.
+     *  A space is kept between grouped sentences: joining them as "word.Word" (no space) makes the
+     *  text normalizer read the pair as a domain name and spell it letter by letter. */
     private static List<String> groupSentences(String text, String lang) {
         final String delims = "!?;.\n，。！？；、";
-        final int maxChars = VoiceCatalog.unspaced(lang) ? GROUP_CHARS_UNSPACED : GROUP_CHARS;
+        final boolean unspaced = VoiceCatalog.unspaced(lang);
+        final int maxChars = unspaced ? GROUP_CHARS_UNSPACED : GROUP_CHARS;
         final java.util.StringTokenizer st = new java.util.StringTokenizer(text, delims, true);
         final List<String> sentences = new ArrayList<>();
         final StringBuilder cur = new StringBuilder();
@@ -397,10 +400,12 @@ public class ZonosTtsService extends TextToSpeechService {
         final List<String> groups = new ArrayList<>();
         final StringBuilder g = new StringBuilder();
         for (String part : sentences) {
-            if (g.length() > 0 && g.length() + part.length() > maxChars) {
+            final int sep = g.length() > 0 && !unspaced ? 1 : 0;
+            if (g.length() > 0 && g.length() + sep + part.length() > maxChars) {
                 groups.add(g.toString());
                 g.setLength(0);
             }
+            if (g.length() > 0 && !unspaced) g.append(' ');
             g.append(part);
         }
         if (g.length() > 0) groups.add(g.toString());
