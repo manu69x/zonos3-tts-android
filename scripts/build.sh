@@ -122,6 +122,19 @@ cp "$WORK/jni/libzonos3tts.so" \
    "$WORK/core/ggml/src/libggml.so" "$WORK/core/ggml/src/libggml-base.so" "$WORK/core/ggml/src/libggml-cpu.so" \
    "$WORK/ort/libonnxruntime.so" "$STAGE/"
 
+# Optional Qualcomm QNN runtime for NPU (DSP) acceleration: the ARM-side libraries go into
+# jniLibs and the Hexagon skeleton into assets (the app extracts it on first NPU use).
+# qnn-runtime/ is not committed to the repository (Qualcomm license) — see its README.
+if [ -d "$ROOT/qnn-runtime/arm64-v8a" ]; then
+    cp "$ROOT"/qnn-runtime/arm64-v8a/*.so "$STAGE/"
+    echo "QNN runtime libraries staged"
+fi
+if [ -d "$ROOT/qnn-runtime/dsp" ]; then
+    mkdir -p "$APP/src/main/assets/qnn"
+    cp "$ROOT"/qnn-runtime/dsp/*.so "$APP/src/main/assets/qnn/"
+    echo "QNN DSP skeleton staged"
+fi
+
 log "APK"
 cd "$ROOT"
 if [ -z "${GRADLE:-}" ]; then

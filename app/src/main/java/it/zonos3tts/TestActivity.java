@@ -28,6 +28,7 @@ public class TestActivity extends Activity {
     private VoiceCatalog catalog;
     private Button go;
     private String sentence;
+    private android.widget.EditText editRef;
 
     @Override protected void onCreate(Bundle savedInstanceState) {
         super.onCreate(savedInstanceState);
@@ -46,6 +47,19 @@ public class TestActivity extends Activity {
         root.addView(langs);
 
         sentence = "This is the on device voice engine speaking, with text normalization for numbers like 42 and dates like December 6.";
+
+        // optional pre-loaded text: intent extra "text" (used to reproduce specific sentences)
+        final String extra = getIntent() == null ? null : getIntent().getStringExtra("text");
+        if (extra != null && !extra.trim().isEmpty()) sentence = extra;
+
+        // editable text field so long test sentences can be pasted/typed
+        final android.widget.EditText edit = new android.widget.EditText(this);
+        edit.setText(sentence);
+        edit.setSingleLine(false);
+        edit.setMinLines(2);
+        root.addView(edit);
+        editRef = edit;
+
         go = new Button(this);
         go.setText(R.string.test_run);
         go.setOnClickListener(v -> new Thread(this::runTest, "selftest").start());
@@ -88,6 +102,7 @@ public class TestActivity extends Activity {
     private void runTest() {
         runOnUiThread(() -> go.setEnabled(false));
         try {
+            sentence = editRef != null ? editRef.getText().toString() : sentence;
             final Models.Location loc = Models.locate(this);
             if (!loc.complete() || catalog.voices.isEmpty()) {
                 say("Models or voices missing — complete the setup screen first.");
@@ -105,12 +120,17 @@ public class TestActivity extends Activity {
             final int rc = engine.init(loc.backbone.getAbsolutePath(), voice.file.getAbsolutePath(),
                     new File(getFilesDir(), "timing.log").getPath(),
                     logExt == null ? "" : new File(logExt, "timing.log").getPath());
+            if (rc != ZonosEngine.ERR_OK) {
+                say("init rc=" + rc);
+                return;
+            }
+            final String npuErr = Npu.prepare(engine, this);
             say("init rc=" + rc + " in " + (System.currentTimeMillis() - t0) + " ms ["
-                    + engine.info() + "]");
-            if (rc != ZonosEngine.ERR_OK) return;
+                    + engine.info() + "]"
+                    + (npuErr.isEmpty() ? " vocoder=NPU" : " vocoder=CPU (" + npuErr + ")"));
 
             t0 = System.currentTimeMillis();
-            final float[] pcm = engine.synthesize(sentence, 450, lang.code);
+            final float[] pcm = engine.synthesize(sentence, 900, lang.code);
             final long genMs = System.currentTimeMillis() - t0;
             if (pcm == null || pcm.length == 0) {
                 say("Synthesis failed (see diagnostics on the setup screen)");
@@ -164,7 +184,9 @@ public class TestActivity extends Activity {
             int dataSize = data.length;
             java.io.ByteArrayOutputStream h = new java.io.ByteArrayOutputStream();
             h.write("RIFF".getBytes("US-ASCII"));
-            h.write(new byte[]{0x24, 0x00, 0x00, 0x00});  // 36 + dataSize
+            int riffSize = 36 + dataSize;
+            h.write(new byte[]{(byte) riffSize, (byte) (riffSize >> 8),
+                    (byte) (riffSize >> 16), (byte) (riffSize >> 24)});
             h.write("WAVE".getBytes("US-ASCII"));
             h.write("fmt ".getBytes("US-ASCII"));
             h.write(new byte[]{16, 0, 0, 0, 1, 0, 1, 0});

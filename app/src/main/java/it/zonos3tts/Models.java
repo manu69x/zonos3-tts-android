@@ -20,6 +20,12 @@ final class Models {
     static final String[] VOCODER_ONNX = {"zonos3-vocoder.onnx", "zac_t112_fp16.onnx"};
     static final String VOCODER_GGUF = "zac-keep2.gguf";
 
+    /** NPU (DSP) vocoder context binaries, in models/npu (Qualcomm QAIRT format, SoC-specific).
+     *  Generated on-device from the vocoder ONNX with qnn-context-binary-generator; ~400 MB. */
+    static final String NPU_DIR = "npu";
+    static final String NPU_BACKBONE_CTX = "zac_sub9_rope.bin";
+    static final String NPU_HEAD_CTX = "zac_head_v2.bin";
+
     /** What has been found, once the engine is located. */
     static final class Location {
         final File backbone;       // null when missing
@@ -80,5 +86,25 @@ final class Models {
             return new Location(new File(dir, b), null, false);
         }
         return new Location(null, null, false);
+    }
+
+    // ---------------------------------------------------------------- NPU contexts
+
+    /** models/npu inside the first folder that holds both context binaries (private, then external). */
+    static File npuDir(Context ctx) {
+        final File priv = new File(new File(dir(ctx), NPU_DIR), NPU_BACKBONE_CTX);
+        if (priv.isFile()) return new File(dir(ctx), NPU_DIR);
+        final File ext = externalDir(ctx);
+        if (ext != null && new File(new File(ext, NPU_DIR), NPU_BACKBONE_CTX).isFile())
+            return new File(ext, NPU_DIR);
+        return null;
+    }
+
+    /** True when both DSP contexts are present (the head context is checked by size sanity). */
+    static boolean npuComplete(Context ctx) {
+        final File d = npuDir(ctx);
+        return d != null
+                && new File(d, NPU_BACKBONE_CTX).isFile() && new File(d, NPU_BACKBONE_CTX).length() > 100_000_000
+                && new File(d, NPU_HEAD_CTX).isFile() && new File(d, NPU_HEAD_CTX).length() > 10_000_000;
     }
 }

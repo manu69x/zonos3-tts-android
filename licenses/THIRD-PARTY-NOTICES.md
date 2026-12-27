@@ -41,6 +41,24 @@ CLDR r49 (Unicode-3.0). Full texts:
 `onnxruntime-android` AAR (version 1.23.0, Maven Central). MIT license,
 Copyright (c) Microsoft Corporation.
 
+## Qualcomm QAIRT/QNN runtime (optional NPU path)
+
+The optional Hexagon DSP vocoder uses the Qualcomm **QAIRT/QNN** runtime (Qualcomm AI
+Runtime Community, version 2.52.0.261104):
+
+- `libQnnHtp.so`, `libQnnHtpV79Stub.so`, `libQnnSystem.so` (Android ARM64 libraries) and
+  `libQnnHtpV79Skel.so` (the Hexagon V79 DSP skeleton, shipped as an app asset).
+- The QAIRT C headers (`qnn-include/QNN/`) are compiled into `libzonos3tts.so` when present.
+
+These are **proprietary Qualcomm materials under the Qualcomm QAIRT SDK license** (not MIT
+and not Apache-2.0; the license text is not in this repository). They are **not committed**
+in the source tree (`qnn-runtime/` is ignored); the prebuilt APK in `apk/` and the release
+assets embed them. Without them the app builds and runs with the CPU vocoder only.
+`libcdsprpc.so` (the Qualcomm FastRPC client) is a device vendor library loaded at runtime
+from the system, not redistributed here. The DSP context binaries are compiled from this
+project's own ONNX rewrites with the QAIRT converter and generated on-device; they are not
+distributed either.
+
 ## Vendored headers compiled into the core
 
 Part of the upstream `servers/ggml` build (and therefore of the shipped native

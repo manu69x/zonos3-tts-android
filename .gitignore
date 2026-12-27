@@ -16,6 +16,10 @@ app/src/main/assets/models/
 *.wav
 !app/src/main/res/**.wav
 
+# Python caches (tools/npu scripts)
+__pycache__/
+*.pyc
+
 # IDE
 .idea/
 *.iml
@@ -24,3 +28,10 @@ app/src/main/assets/models/
 # OS
 .DS_Store
 Thumbs.db
+
+# Qualcomm QAIRT runtime (proprietary; staged locally at build time, not committed)
+app/src/main/cpp/qnn-include/
+app/src/main/assets/qnn/
+qnn-runtime/*
+# keep the instructions that document how to supply the runtime libraries
+!qnn-runtime/README.md

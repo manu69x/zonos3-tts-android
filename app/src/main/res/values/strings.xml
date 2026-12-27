@@ -5,6 +5,17 @@
     <string name="notif_ready_text">On-device neural voices, no network needed</string>
     <string name="notif_synth_title">Speech synthesis</string>
 
+    <string name="card_engine">Engine</string>
+    <string name="engine_caption">Every sentence is synthesized on the phone. Pick where the vocoder runs: the CPU (ONNX Runtime) or the NPU (Qualcomm Hexagon DSP).</string>
+    <string name="npu_switch">NPU (DSP) acceleration</string>
+    <string name="npu_status_on">NPU ready — the vocoder runs on the Hexagon DSP (about 2× faster per chunk).</string>
+    <string name="npu_status_off">NPU off — the vocoder runs on the CPU.</string>
+    <string name="npu_missing">NPU selected, but the DSP context binaries are missing: put zac_sub9_rope.bin and zac_head_v2.bin into models/npu (see the README). Synthesis uses the CPU until then.</string>
+    <string name="npu_models_ok">NPU context binaries present in models/npu.</string>
+    <string name="npu_applying">NPU mode: enabling (the vocoder restarts on the DSP)…</string>
+    <string name="cpu_applied">CPU mode: the vocoder runs on the CPU.</string>
+    <string name="test_engine">Open engine self-test</string>
+
     <string name="card_models">Models</string>
     <string name="models_missing_hint">Download the model files (or copy them over adb — see the README). Downloads land in the app folder; the first synthesis starts after both files are present.</string>
     <string name="download_backbone">Download backbone (663 MB, from Hugging Face)</string>
@@ -12,8 +23,14 @@
     <string name="open_system_tts_settings">Open system Text-to-speech settings</string>
 
     <string name="card_voices">Voices</string>
-    <string name="custom_voice_hint">To clone a voice, create its reference-codes file with the upstream tools and push it over adb into voices/&lt;language&gt;/ inside the models folder — see the README, "Cloning a voice".</string>
-    <string name="test_engine">Open engine self-test</string>
+    <string name="voices_pick_hint">Pick the default voice. Your imported (cloned) voices are listed first; the bundled ones are generated from public Zonos3 samples.</string>
+    <string name="voice_default_set">Default voice: %s (the next sentence switches to it)</string>
+    <string name="lang_unknown">Other / unknown language</string>
+    <string name="no_voices">No voices on the device yet — import one or install the models.</string>
+    <string name="import_voice">Import a cloned voice (.codes.npy)</string>
+    <string name="import_ok">Voice imported: %s</string>
+    <string name="import_err">Could not import the voice file</string>
+    <string name="custom_voice_hint">To clone a voice, create its reference-codes file with the upstream tools (see the README, "Cloning a voice"), then import it here — no adb needed.</string>
 
     <string name="card_diagnostics">Diagnostics</string>
     <string name="show_diagnostics">Show logs</string>

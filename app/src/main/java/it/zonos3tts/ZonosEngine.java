@@ -31,8 +31,22 @@ public final class ZonosEngine {
 
     public final int sampleRate() { return nativeSampleRate(); }
 
-    /** Engine state for the UI, e.g. "mmap=on;vocoder=onnx;threads=4;rate=44100". */
+    /** Engine state for the UI, e.g. "mmap=on;vocoder=npu;npu=ready;threads=4;rate=44100". */
     public final String info() { return nativeInfo(); }
+
+    /** Loads the QNN runtime from {@code libDir} (ADSP_LIBRARY_PATH = {@code adspPath}) and
+     *  the two DSP contexts from {@code npuDir} (models/npu). Returns "" on success, an
+     *  error description otherwise. Takes ~0.3-1.1 s. */
+    public final String prepareNpu(String libDir, String adspPath, String npuDir) {
+        return nativePrepareNpu(libDir, adspPath, npuDir);
+    }
+
+    /** Use the DSP vocoder on the next syntheses (only effective after a successful prepareNpu;
+     *  any runtime failure automatically falls back to the CPU vocoder). */
+    public final void setNpuMode(boolean on) { nativeSetNpuMode(on); }
+
+    /** One-line NPU state ("ready" / error description). */
+    public final String npuState() { return nativeNpuState(); }
 
     /** Drops the prefix cache (frees its memory; the next sentence re-prefills). */
     public final void reset() { nativeReset(); }
@@ -44,6 +58,9 @@ public final class ZonosEngine {
     private native float[] nativeSynthesize(String text, int maxFrames, String language);
     private native int nativeSampleRate();
     private native String nativeInfo();
+    private native String nativePrepareNpu(String libDir, String adspPath, String npuDir);
+    private native void nativeSetNpuMode(boolean on);
+    private native String nativeNpuState();
     private native void nativeReset();
     private native void nativeFree();
 }

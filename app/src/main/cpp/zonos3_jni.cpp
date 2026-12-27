@@ -15,6 +15,7 @@
 #include <jni.h>
 
 #include <algorithm>
+#include <atomic>
 #include <chrono>
 #include <cmath>
 #include <cstdarg>
@@ -33,6 +34,7 @@
 #include "ggml-cpu.h"
 #include "model-paths.h"
 #include "onnxruntime_c_api.h"
+#include "qnn_rt.h"
 #include "zac.h"
 #include "zonos3-generation.h"
 #include "zonos3-languages.h"
@@ -64,6 +66,12 @@ static bool g_loaded = false;
 static int g_zac_rate = 44100;
 static int g_kv_cap = 2048;
 static std::vector<float> g_logits;
+
+// NPU (Hexagon DSP) vocoder state: requested by the UI, active only after a successful
+// qnnrt::init(); any execute failure falls back to the CPU vocoder for the rest of the call.
+static std::atomic<bool> g_npu_mode{false};
+static bool g_npu_ready = false;
+static std::string g_npu_err = "not loaded";
 
 // ---------------------------------------------------------------- diagnostics log
 
@@ -257,6 +265,61 @@ static bool ort_zac_decode(const int32_t * stream, int total, int ncb, int eos_f
     return ok;
 }
 
+// The same chunking on the Hexagon DSP (QNN): identical geometry (ORT_T/ORT_OV/ORT_KEEP),
+// input layout transposed to [1,112,10] int32 and one extra fp16 transpose between the two
+// graphs (backbone out [1,768,1792] -> head in [1,1792,768], both QNN layouts).
+static bool npu_zac_decode(const int32_t * stream, int total, int ncb, int eos_frames,
+                           int spf, std::vector<float> & audio) {
+    if (!qnnrt::ready() || !stream || total <= 0 || eos_frames <= 0) return false;
+    if (ncb != 10) return false;
+    audio.clear();
+    audio.reserve((size_t) eos_frames * spf);
+    std::vector<int32_t> codesT((size_t) ORT_T * 10);      // [t][c] = transposed window
+    std::vector<float> chunk;
+    // debug only (ZONOS3_NPU_DUMP=1): dump chunk 0 buffers + every chunk + assembled audio
+    // into files/npu_dbg for the offline SNR comparison against ORT
+    const bool dbg = getenv("ZONOS3_NPU_DUMP") != nullptr;
+    static bool dbg_done = false;
+    for (int c0 = 0; c0 < eos_frames; c0 += ORT_KEEP) {
+        const int w0 = std::max(0, c0 - ORT_OV);
+        for (int t = 0; t < ORT_T; ++t) {
+            const int gf = w0 + t;
+            for (int c = 0; c < 10; ++c) {
+                const long row = (long) gf + c;
+                // same sentinel clamping as the ORT path (4096/4097 -> last codebook)
+                const long raw = (row < total)
+                    ? (long) stream[(size_t) row * ncb + c]
+                    : (long) stream[(size_t)(total - 1) * ncb + c];
+                codesT[(size_t) t * 10 + c] = (int32_t) std::clamp<long>(raw, 0, 4095);
+            }
+        }
+        if (dbg && !dbg_done) qnnrt::dumpLastChunk("/sdcard/Android/data/it.zonos3tts/files/npu_dbg");
+        const double t_qnn = now_ms();
+        if (!qnnrt::runChunk(codesT.data(), chunk)) {
+            g_npu_err = qnnrt::state();
+            tlog("npu FAIL: %s\n", g_npu_err.c_str());
+            LOGE("npu chunk failed: %s", g_npu_err.c_str());
+            return false;
+        }
+        if (dbg && !dbg_done) { qnnrt::dumpLastChunk(""); dbg_done = true; }
+        if (dbg) {   // debug: every chunk, full fp32
+            char p[96];
+            snprintf(p, sizeof p, "/sdcard/Android/data/it.zonos3tts/files/npu_dbg/chunk%d_f32.raw",
+                     (int) audio.size() / (ORT_KEEP * spf));
+            FILE * f = fopen(p, "wb");
+            if (f) { fwrite(chunk.data(), 4, chunk.size(), f); fclose(f); }
+        }
+        const int keep0 = c0 - w0;
+        const int keep_n = std::min(ORT_KEEP, eos_frames - c0);
+        audio.insert(audio.end(), chunk.begin() + (size_t) keep0 * spf,
+                     chunk.begin() + (size_t)(keep0 + keep_n) * spf);
+        tlog("  npu chunk %.0f ms\n", now_ms() - t_qnn);
+    }
+    const bool ok = audio.size() == (size_t) eos_frames * spf;
+    if (!ok) tlog("npu FAIL size: audio=%zu attesi=%zu\n", audio.size(), (size_t) eos_frames * spf);
+    return ok;
+}
+
 // ---------------------------------------------------------------- helpers
 
 static std::string to_str(JNIEnv * env, jstring js) {
@@ -319,6 +382,11 @@ static void gdn_restore() {
 static bool decode_until_eos(int max_frames, std::vector<int32_t> & codes, int & eos) {
     const zonos3_sampling sp;
     zonos3_sampler sampler(sp, g_model.hp);
+    // min_frames masks the stop id until an ABSOLUTE number of generated frames — not a
+    // fraction of the budget: with the 900-frame budget even a 0.6 floor forces every
+    // sentence to decode ≥540 frames (36 s of audio for a 3 s phrase). The upstream server
+    // runs TTS with min_frames = 0 and trusts the EOA. The long-sentence truncation that
+    // motivated this floor was in fact the decode budget (frames=450 eos=-1) — keep 0.
     std::vector<zonos3_slot *> active{&g_slot};
     while (!g_slot.done) {
         zonos3_slot_sample(g_model, g_slot, sampler, g_logits.data(), codes, max_frames, {});
@@ -333,6 +401,9 @@ static bool decode_until_eos(int max_frames, std::vector<int32_t> & codes, int &
 static void release_all() {
     kv_close();
     ort_free();
+    qnnrt::free();
+    g_npu_ready = false;
+    g_npu_err = "not loaded";
     if (g_zac_loaded) { zac_free(g_zac); g_zac_loaded = false; }
     if (g_loaded) zonos3_model_free(g_model);
     g_loaded = false;
@@ -418,7 +489,7 @@ Java_it_zonos3tts_ZonosEngine_nativeInit(JNIEnv * env, jobject, jstring backbone
     g_tn = g_textnorm ? zyphra_textnorm_new(nullptr, 0) : nullptr;
 
     g_logits.resize((size_t) g_model.hp.audio_vocab * g_model.hp.n_codebooks);
-    g_kv_cap = (int) std::min<long>((long) g_model.hp.n_ctx_train, 2048);
+    g_kv_cap = (int) std::min<long>((long) g_model.hp.n_ctx_train, 4096);
     tlog("INIT threads=%d kv_cap=%d vocoder=%s textnorm=%s\n", nth, g_kv_cap,
          g_ort_zac ? "onnx" : "ggml", g_tn ? "on" : "off");
     g_loaded = true;
@@ -473,7 +544,7 @@ Java_it_zonos3tts_ZonosEngine_nativeSynthesize(JNIEnv * env, jobject, jstring te
     // (re)open the batch with enough capacity; prefill ONLY the prefix once
     if (!g_bc_open || need > (long) g_kv_cap) {
         kv_close();
-        g_kv_cap = (int) std::min<long>((long) g_model.hp.n_ctx_train, std::max<long>(2048, need));
+        g_kv_cap = (int) std::min<long>((long) g_model.hp.n_ctx_train, std::max<long>(4096, need));
         if (!zonos3_batch_init(g_bc, g_model, 1, g_kv_cap)) { LOGE("batch_init failed"); return nullptr; }
         g_bc_open = true;
         g_slot = zonos3_slot();
@@ -532,12 +603,22 @@ Java_it_zonos3tts_ZonosEngine_nativeSynthesize(JNIEnv * env, jobject, jstring te
     const int eos_stream = eos >= 0 ? eos : total;
     const int spf = g_spf;
     std::vector<float> audio;
-    bool ort_ok = false;
-    if (g_ort_zac) {
-        ort_ok = ort_zac_decode(stream.data(), total, ncb, eos_stream, spf, audio);
-        if (!ort_ok) LOGE("onnx vocoder failed -> ggml fallback");
+    bool decoded = false;
+    if (g_npu_mode && qnnrt::ready()) {
+        const double t_np = now_ms();
+        decoded = npu_zac_decode(stream.data(), total, ncb, eos_stream, spf, audio);
+        if (decoded) tlog("  vocoder=npu %.0f ms\n", now_ms() - t_np);
+        else LOGE("npu vocoder failed -> CPU fallback");
     }
-    if (!ort_ok) {
+    if (!decoded && g_ort_zac) {
+        decoded = ort_zac_decode(stream.data(), total, ncb, eos_stream, spf, audio);
+        if (!decoded) LOGE("onnx vocoder failed -> ggml fallback");
+    }
+    if (g_npu_mode && decoded && getenv("ZONOS3_NPU_DUMP") != nullptr) {   // debug: assembled audio
+        FILE * f = fopen("/sdcard/Android/data/it.zonos3tts/files/npu_dbg/final_f32.raw", "wb");
+        if (f) { fwrite(audio.data(), 4, audio.size(), f); fclose(f); }
+    }
+    if (!decoded) {
         if (!g_zac_loaded) {
             // fallback after the release: load the ggml decoder on demand
             const std::string zp = mp_find_companion(g_backbone_path, MP_DEFAULT_ZAC);
@@ -565,14 +646,45 @@ Java_it_zonos3tts_ZonosEngine_nativeSynthesize(JNIEnv * env, jobject, jstring te
     return out;
 }
 
-// Engine state for the UI: "mmap=on|off;vocoder=onnx|ggml|off;threads=N;rate=Hz".
+// Engine state for the UI: "mmap=on|off;vocoder=npu|onnx|ggml|off;npu=ready|err;threads=N;rate=Hz".
 extern "C" JNIEXPORT jstring JNICALL
 Java_it_zonos3tts_ZonosEngine_nativeInfo(JNIEnv * env, jobject) {
-    char buf[160];
-    snprintf(buf, sizeof buf, "mmap=%s;vocoder=%s;threads=%d;rate=%d",
+    char buf[224];
+    snprintf(buf, sizeof buf, "mmap=%s;vocoder=%s;npu=%s;threads=%d;rate=%d",
              g_loaded ? (g_model.mm_addr ? "on" : "off") : "-",
-             g_ort_zac ? "onnx" : (g_zac_loaded ? "ggml" : "off"), engine_threads(), g_zac_rate);
+             (g_npu_mode && qnnrt::ready()) ? "npu" : (g_ort_zac ? "onnx" : (g_zac_loaded ? "ggml" : "off")),
+             g_npu_ready ? "ready" : g_npu_err.c_str(), engine_threads(), g_zac_rate);
     return env->NewStringUTF(buf);
+}
+
+// Load the QNN runtime libraries and restore the two DSP context binaries.
+// _libDir_ is the app's nativeLibraryDir (holds the bundled libQnn*.so), _adspPath_ is the
+// ADSP_LIBRARY_PATH value (DSP skeleton dir(s), ';'-separated), _npuDir_ holds
+// zac_sub9_rope.bin + zac_head_v2.bin. Returns "" on success, an error description otherwise.
+extern "C" JNIEXPORT jstring JNICALL
+Java_it_zonos3tts_ZonosEngine_nativePrepareNpu(JNIEnv * env, jobject,
+                                               jstring libDir, jstring adspPath, jstring npuDir) {
+    const std::string libs = to_str(env, libDir);
+    const std::string adsp = to_str(env, adspPath);
+    const std::string dir = to_str(env, npuDir);
+    const double t0 = now_ms();
+    const std::string e = qnnrt::init(libs, adsp, dir + "/zac_sub9_rope.bin", dir + "/zac_head_v2.bin");
+    g_npu_ready = e.empty();
+    g_npu_err = e.empty() ? "ready" : e;
+    tlog("npu init: %s (%.0f ms)\n", g_npu_ready ? "OK" : e.c_str(), now_ms() - t0);
+    LOGI("npu init: %s", g_npu_err.c_str());
+    return env->NewStringUTF(e.c_str());
+}
+
+// UI switch: use the DSP vocoder on the next syntheses (when it initialized).
+extern "C" JNIEXPORT void JNICALL
+Java_it_zonos3tts_ZonosEngine_nativeSetNpuMode(JNIEnv *, jobject, jboolean on) {
+    g_npu_mode = on != JNI_FALSE;
+}
+
+extern "C" JNIEXPORT jstring JNICALL
+Java_it_zonos3tts_ZonosEngine_nativeNpuState(JNIEnv * env, jobject) {
+    return env->NewStringUTF(qnnrt::state().c_str());
 }
 
 extern "C" JNIEXPORT jint JNICALL

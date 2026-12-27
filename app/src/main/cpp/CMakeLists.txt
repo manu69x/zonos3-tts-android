@@ -23,7 +23,10 @@ if (NOT ZONOS3_SERVER_DIR OR NOT ZONOS3_CORE_BUILD OR NOT ORT_DIR)
     message(FATAL_ERROR "Pass -DZONOS3_SERVER_DIR, -DZONOS3_CORE_BUILD and -DORT_DIR (see the comment at the top).")
 endif()
 
-add_library(zonos3tts SHARED zonos3_jni.cpp)
+add_library(zonos3tts SHARED zonos3_jni.cpp qnn_rt.cpp)
+
+# The QAIRT (QNN) headers of the bundled runtime libraries.
+target_include_directories(zonos3tts PRIVATE ${CMAKE_CURRENT_SOURCE_DIR}/qnn-include/QNN)
 
 target_include_directories(zonos3tts PRIVATE
     ${ZONOS3_SERVER_DIR}/src

@@ -8,13 +8,16 @@ network access at all.
 
 - **30 bundled voices in 10 languages** (the official Zonos3 default voice set), and
   **text normalization in 43 languages** (numbers, dates, units → spoken form)
-- **Voice cloning**: create a reference from ~10–60 s of any audio and push it to the device
-  (see [Cloning a voice](#cloning-a-voice))
-- **Everything runs on the CPU** of the phone: no GPU/NPU required, no cloud, no telemetry
+- **Voice cloning**: create a reference from ~10–60 s of any audio, then import it from the
+  app's Voices card — no adb needed (see [Cloning a voice](#cloning-a-voice))
+- **CPU by default; optional Hexagon NPU (DSP)** for the vocoder: a switch in the app moves
+  the vocoder to the Qualcomm Hexagon DSP via QAIRT/QNN — measured ~7× faster per chunk on
+  the tested device (see [NPU acceleration](#npu-acceleration-hexagon-dsp-optional))
+- **Everything on the phone**: no cloud, no telemetry, no INTERNET permission
 
-> **Status: alpha.** It works well for its author on one high-end device (specs and measured
-> numbers below), but only that one device has been tested. Expect rough edges, and please
-> report anything you find.
+> **Status: alpha (v0.2.0-alpha).** It works well for its author on one high-end device (specs
+> and measured numbers below), but only that one device has been tested. Expect rough edges,
+> and please report anything you find.
 
 ---
 
@@ -26,11 +29,12 @@ network access at all.
 4. [Installation](#installation)
 5. [Languages and voices](#languages-and-voices)
 6. [Cloning a voice](#cloning-a-voice)
-7. [Building from source](#building-from-source)
-8. [Model files](#model-files)
-9. [Troubleshooting](#troubleshooting)
-10. [Roadmap](#roadmap)
-11. [License and credits](#license-and-credits)
+7. [NPU acceleration (Hexagon DSP, optional)](#npu-acceleration-hexagon-dsp-optional)
+8. [Building from source](#building-from-source)
+9. [Model files](#model-files)
+10. [Troubleshooting](#troubleshooting)
+11. [Roadmap](#roadmap)
+12. [License and credits](#license-and-credits)
 
 ---
 
@@ -57,13 +61,23 @@ text ──► text normalization (Rust, in-process, per-language grammar)
   sentence is still synthesized with exactly the training-format prompt (fresh EOS, silence
   lead-in), so nothing leaks between sentences — cancellations and app restarts are
   harmless, and they cost nothing.
-- **Vocoder** — the neural codec decoder, exported to ONNX and quantized to 8-bit block
-  weights, served by [ONNX Runtime](https://onnxruntime.ai) (long chunks are decoded in
-  overlapping windows to hide the iSTFT tail). The upstream ggml decoder is kept as an
-  automatic fallback. The ONNX path is ~4× faster than the ggml decoder on the same CPU.
+- **Vocoder** — the neural codec decoder. The default path is the ONNX export, quantized to
+  8-bit block weights and served by [ONNX Runtime](https://onnxruntime.ai) (long chunks are
+  decoded in overlapping windows to hide the iSTFT tail); the upstream ggml decoder is kept as
+  an automatic fallback. The ONNX path is ~4× faster than the ggml decoder on the same CPU.
+  The optional **NPU path** runs the same decoder as two fp16 QNN context graphs (the conv
+  stages and the iSTFT head) on the Hexagon DSP through the QAIRT/QNN C API, with the same
+  chunking and the same overlapping windows; the host converts the fp16 tensors and transposes
+  between the graphs. Every failure falls back to ONNX Runtime, then ggml.
 - **Multilingual** — the request's locale selects one of the 43 text-normalization
   grammars from the upstream language registry (`it`, `en_us`, `de`, `ja`, `cmn`, …); any
   voice can speak any language.
+- **Settings screen** — Material3 cards built in code: an **Engine** card (vocoder CPU/NPU
+  switch, state, self-test), a **Voices** card (default voice picker grouped by language,
+  import of a cloned `.codes.npy`), a **Models** card (downloaded files, NPU contexts, download
+  buttons) and a **Diagnostics** card (logs, battery exemption). Settings persist in
+  `SharedPreferences`; switching the vocoder sends a reload command to the already-running
+  service (no TTS rebind, no audio lost).
 
 The service keeps a **persistent low-priority notification**: vendor ROMs on Android 16
 kill or freeze cached TTS services between requests, and a foreground service is the only
@@ -78,30 +92,40 @@ update, and the app asks for a battery-optimization exemption.
   audio to the framework
 - 30 bundled voices, 10 languages; per-request locale selects text normalization
 - Long-text reading (sentence grouping, overlapping vocoder chunks, natural pauses,
-  fade-outs at phrase ends)
+  fade-outs at phrase ends, 60 s decode budget per sentence group)
 - Memory-mapped backbone: no zRAM swap storms, survives hours of idle
 - Number/date/unit normalization per language (e.g. "42" → "forty-two"/"quarantadue")
 - Silent process-death recovery: re-init on demand, logs written for `adb` post-mortems
+- Material3 settings screen: CPU/NPU vocoder switch with hot reload, default voice picker,
+  in-app import of cloned voices (system file picker, no adb), model downloads, diagnostics
+- NPU vocoder: switchable, automatic fallback, validated on the tested SM8750 device
 
 **Still missing / known limitations:**
 
-- **Tested on exactly one device.** CPU-only ARM64 (arm64-v8a); x86_64 emulators will not
-  work (the native libraries are arm64-only in the release).
-- **No GPU/NPU acceleration.** The Adreno 830 Vulkan path produces wrong results with
-  quantized weights upstream, and the Hexagon NPU (QNN/HTP) hangs on the vocoder head —
-  both were investigated and abandoned; CPU is fast enough for reading anyway (RTF ≈ 0.46).
-- **Voice cloning is push-based, not in-app**: you create the reference codes on a computer
-  with the upstream tools and `adb push` them (guide below). No recording/import UI yet.
+- **Tested on exactly one device.** ARM64 (arm64-v8a) only; x86_64 emulators will not work
+  (the native libraries are arm64-only in the release).
+- **The NPU is experimental and SoC-specific.** The DSP context binaries are compiled for a
+  SoC (Hexagon V79, tested on SM8750) and generated on-device; other Snapdragon V79 chips are
+  untested. The Qualcomm QAIRT runtime libraries are in the prebuilt APK/release but not in
+  the source tree (see [NPU acceleration](#npu-acceleration-hexagon-dsp-optional)).
+- **The Adreno 830 Vulkan path** produces wrong results with quantized weights upstream and is
+  unused; the CPU backbone is fast enough for reading (CPU-only RTF ≈ 0.46).
+- **Voice cloning is still two steps**: reference codes are created on a computer with the
+  upstream tools, then imported in-app. There is no recording UI inside the app yet.
 - **First-request latency**: ~3.5 s cold prefill of the voice prefix + model load
-  (~1.5–4 s); a long reading session then sustains ~0.46 RTF.
-- The vocoder ONNX export is quantized (8-bit block weights): technically ~27 dB SNR vs
-  the fp32 export — inaudible in practice, but it is a lossy step.
+  (~1.5–4 s); a long reading session then sustains ~0.46 RTF on the CPU vocoder, ~0.3 RTF
+  with the NPU vocoder.
+- The vocoder ONNX export is quantized (8-bit block weights): technically ~27 dB SNR vs the
+  fp32 export — inaudible in practice, but it is a lossy step. The NPU path is fp16 and
+  measures ~40.5 dB SNR end-to-end against the fp32 export (deterministic, inaudible).
 - English sentence splitting relies on `.!?;` and CJK equivalents; exotic punctuation may
   produce longer groups (higher first-audio latency, not incorrect audio).
-- The setup screen is functional but plain; downloads rely on the system DownloadManager
-  (no resumable progress bar inside the app).
-- Model files total ~1 GB and live in app-private storage (or app-external storage, which
-  survives reinstall only if you keep the folder).
+- Model files total ~1 GB (CPU vocoder), plus ~400 MB of optional DSP contexts in
+  `models/npu/`. They live in app-private storage (or app-external storage, which survives
+  reinstall only if you keep the folder).
+- While the NPU is enabled its contexts stay resident on the DSP (~0.7 GB of system RAM,
+  outside the process); they are not released when the engine goes idle yet.
+- Downloads rely on the system DownloadManager (no resumable progress bar inside the app).
 
 ## Tested hardware and measured performance
 
@@ -114,7 +138,7 @@ All numbers in this document come from this exact device and build:
 | **SoC** | Qualcomm SM8750 **Snapdragon 8 Elite** (`ro.soc.model=SM8750`) |
 | **CPU** | 8× Oryon (Qualcomm implementer 0x51, part 0x001): 6 prime/mid cores @ 3.532 GHz + 2 @ 4.322 GHz; ARMv9 with dotprod/i8mm/bf16 |
 | **RAM** | 11.4 GB usable by Android (`MemTotal`), zRAM swap enabled |
-| **Engine** | CPU only, 4 threads, arm64-v8a, backbone memory-mapped, vocoder = ONNX Runtime 1.23.0 |
+| **Engine** | arm64-v8a, backbone = ggml CPU (4 threads, memory-mapped), vocoder = ONNX Runtime 1.23.0 on the CPU by default; optional QAIRT/QNN 2.52 HTP V79 on the Hexagon DSP |
 
 Measured on that device (release build, battery-powered, screen on):
 
@@ -122,45 +146,68 @@ Measured on that device (release build, battery-powered, screen on):
 |---|---|
 | Cold start (model load + prefix prefill, model freshly evicted from RAM) | ~3.5 s prefill + 1.5–4 s load |
 | Backbone decode, steady state | **7.4 ms / audio frame** (15 fps ⇒ ~111 fps equivalent) |
-| Full sentence, warm | 5.9 s of audio in 2.7 s (RTF ≈ **0.46**), 23.2 s of audio in 10.9 s |
+| Full sentence, warm (CPU vocoder) | 5.9 s of audio in 2.7 s (RTF ≈ **0.46**), 23.2 s of audio in 10.9 s |
 | Vocoder (ONNX, 8-bit), per 112-frame chunk | ~2.5 s (≈ 0.20 RTF on its own) |
-| Resident memory after a synthesis | ~2.7 GB PSS total — **1.9 GB of it file-backed** (backbone), ~0.7 GB anonymous (KV cache + vocoder) |
+| Vocoder on the NPU, per 112-frame chunk | **~0.4 s** (stages graph ~199 ms average, head ~194 ms) |
+| Same sentence (9.0 s audio, 2 chunks) in-app: NPU vs CPU vocoder | **0.81–0.87 s vs 5.89 s** — about 7× |
+| Long sentence (39.1 s audio, 597 codec frames), NPU end-to-end | RTF ≈ **0.31** (decode + vocoder) |
+| Resident memory after a synthesis (CPU path) | ~2.7 GB PSS total — **1.9 GB of it file-backed** (backbone), ~0.7 GB anonymous (KV cache + vocoder); NPU contexts add ~0.7 GB outside the process |
 | After 26 h idle, first request | 4.4 s of audio in 6.7 s (includes re-reading the model from flash) — no freeze |
+
+NPU quality and stability (measured with the on-device tools and the app's own path):
+
+| Check | Result |
+|---|---|
+| DSP stages graph vs fp32 ONNX Runtime (same codes) | SNR 46.0 dB (deterministic, bit-identical across runs) |
+| DSP head graph vs fp32 reference | SNR 42.0 dB |
+| End-to-end DSP chain (stages → transpose → head) | SNR **40.5 dB** |
+| Consecutive inferences per graph | 100 without a hang or a failed inference |
+| Context restore | ~0.3 s for the head graph; 0.34–1.1 s in-app for both graphs (median ~0.6 s) |
+| DSP memory while enabled (`MemAvailable` delta) | ~0.41–0.45 GB (stages) + ~0.27–0.30 GB (head) ≈ 0.7 GB, freed when the process exits |
 
 **Minimum sensible hardware:** anything with ≥6 GB free RAM and a recent 8-core ARM CPU
 should work; on slower chips expect proportionally higher RTF (the engine is real-time when
 RTF < 1). The backbone GGUF is the official `Q4_0-expert/Q8_0-mixer` PTQ file — no exotic
-quantization.
+quantization. For the NPU you additionally need a Qualcomm Hexagon V79 SoC and the SoC's
+context binaries.
 
 ## Installation
 
-1. Install the APK from the [releases page](../../releases) (signed with a self-signed key
-   for now — it is an alpha).
+1. Install the APK: `zonos3-tts-v0.2.0-alpha.apk` from the [releases page](../../releases)
+   (pre-release), or from the `apk/` folder in this repository (signed with a self-signed key
+   for now — it is an alpha). The prebuilt APK includes the Qualcomm QNN runtime for the NPU.
 2. Open **Zonos3 TTS**. On the *Models* card, tap **Download backbone** (663 MB from
    Hugging Face) and **Download vocoder** (383 MB from GitHub releases). The system
    download manager fetches both into the app's own storage; no storage permission needed.
    Prefer `adb`? Push the files instead:
    ```
    adb push backbone-ptq.gguf       /sdcard/Android/data/it.zonos3tts/files/models/
-   adb push zonos3-vocoder.onnx     /sdcard/Android/data/it.zonos3tts/files/models/
+   adb push zonos3-vocoder.onnx      /sdcard/Android/data/it.zonos3tts/files/models/
    adb push zonos3-vocoder.onnx.data /sdcard/Android/data/it.zonos3tts/files/models/
    ```
 3. Open **Settings → Accessibility (or System) → Text-to-speech output** and select
    **Zonos3 TTS** as the engine.
 4. Accept the battery-optimization exemption when prompted (the setup screen can re-open
    that dialog at any time).
-5. Try the built-in **engine self-test** (button on the Voices card) — it synthesizes a
+5. Pick your voice on the *Voices* card: the bundled voices are listed by language, your
+   imported cloned voices come first; tap one radio button to make it the engine's default.
+6. Try the built-in **engine self-test** (button on the *Engine* card) — it synthesizes a
    sentence with the voice and language you pick and plays it on the speaker.
+7. Optional NPU: put the two DSP context binaries in `models/npu/` (see the next section),
+   then flip the **NPU (DSP) acceleration** switch on the *Engine* card. The card shows
+   whether the contexts are present; if the NPU fails for any reason, the engine keeps
+   synthesizing on the CPU vocoder.
 
 The engine needs no network at runtime. The app does not even hold the INTERNET permission
 (downloads go through the system download manager).
 
 ### Voices at runtime
 
-Any client that speaks TTS can request a specific voice by name (`onGetVoices` exposes all
-of them) or just a locale — the engine picks a bundled voice for that language and uses the
-locale for text normalization. To change the voice system-wide: Settings → Text-to-speech
-→ your engine → voice/language.
+Any client that speaks TTS can request a specific voice by name (`onGetVoices` exposes all of
+them) or just a locale — the engine uses the voice the user picked on the *Voices* card (or
+the catalog default for the language) and uses the locale for text normalization. To change
+the voice system-wide: Settings → Text-to-speech → your engine → voice/language, or pick it
+in the app's *Voices* card.
 
 ## Languages and voices
 
@@ -187,14 +234,14 @@ language):
 | Korean | Seoyeon, Minjun |
 | Mandarin | Meilin, Haoran |
 
-To add your own voices, see the next section — they are plain files in a folder, and the
-app picks them up on restart (voices live under `models/voices/<language>/<Name>.codes.npy`,
+To add your own voices, see the next section — they are plain files in a folder, and the app
+picks them up on restart (voices live under `models/voices/<language>/<Name>.codes.npy`,
 where `<language>` is one of the registry codes above).
 
 ## Cloning a voice
 
-The app ships only Zyphra's default voices — **do not ask us to publish voice references of
-private individuals**. Cloning a voice means creating a small *reference codes* file
+The repository and the APK ship only Zyphra's default voices — **the author's own cloned
+voice is not published here**. Cloning a voice means creating a small *reference codes* file
 (`.codes.npy`, ~250 KB) from a recording, on a computer, with the upstream tools:
 
 ### 1. Get the tools
@@ -232,18 +279,97 @@ The output is an int32 NumPy array `[frames, 10]` — the same format as the bun
 
 ### 4. Install it on the phone
 
+Copy the file to the phone (e.g. `adb push my-voice.codes.npy /sdcard/Download/`), then open
+**Zonos3 TTS → Voices → Import a cloned voice (.codes.npy)**
+and pick it in the system file picker. The app copies it into `voices/<device language>/`
+inside the models folder, makes it the default voice and lists it first. No adb needed for
+the install itself. Alternatively, push it directly:
+
 ```bash
 adb push my-voice.codes.npy /sdcard/Android/data/it.zonos3tts/files/models/voices/en_us/MyVoice.codes.npy
 ```
 
-Restart the engine (open the app once, or toggle the system TTS engine) — the new voice
-appears in the list and is selectable by any app. Use the folder matching the language you
-will mostly speak (`it`, `en_us`, `de`, …); it only affects which language is assumed when
-an app does not send one.
+Restart the engine (open the app once, or toggle the system TTS engine) if you copied it by
+hand — the new voice appears in the list and is selectable by any app. Use the folder
+matching the language you will mostly speak (`it`, `en_us`, `de`, …); it only affects which
+language is assumed when an app does not send one.
 
 > **Ethics / consent.** Clone only voices you have the right to use — your own, or with the
 > speaker's explicit permission. A voice clone of a real person without consent is illegal
 > in many jurisdictions and is not a use this project supports.
+
+## NPU acceleration (Hexagon DSP, optional)
+
+The CPU path is the default and needs nothing extra. The optional NPU path moves only the
+**vocoder** to the Qualcomm Hexagon DSP (HTP V79): the ZONOS3-Mini language model backbone
+and the text normalizer stay on the CPU (the backbone is a 100M-active MoE, memory-bound, and
+its memory-mapped weights must stay file-backed).
+
+What runs on the DSP, per 112-frame chunk (~7.47 s of audio):
+
+1. **vocoder stages** — the 9 conv/resampling stages of the decoder (`zac_sub9_rope.bin`);
+2. the host transposes its fp16 output `[1,768,1792]` to `[1,1792,768]` (about 2–3 ms);
+3. **iSTFT head** — semantic head, conv blocks, overlap-add, mixer and 44.1 kHz resample
+   (`zac_head_v2.bin`), fp16 in / fp32 out (`audio`, 329280 samples);
+4. the host converts fp16 → float and feeds the same chunking as the CPU path (T = 112,
+   overlap 8, keep 96; sentinel codes 4096/4097 clamped to 4095).
+
+The two context graphs are pre-compiled for the SoC and executed with the QAIRT/QNN C API
+(`libQnnHtp.so` + the V79 stub and the Hexagon skeleton extracted from the app's assets). Any
+runtime failure (missing libraries, missing contexts, execute error) is logged and the engine
+silently falls back to ONNX Runtime, then ggml.
+
+### Requirements
+
+- A Snapdragon SoC with a Hexagon V79 DSP (the tested one is SM8750). Other V79 chips are
+  untested and need their own contexts.
+- The **QAIRT runtime libraries** — in the prebuilt APK and release; in a source build they
+  are supplied locally (see [Building from source](#building-from-source), `qnn-runtime/`).
+- The two **context binaries** in `models/npu/`:
+  `zac_sub9_rope.bin` (~331 MB) and `zac_head_v2.bin` (~74 MB). They are fp16, SoC-specific,
+  ~400 MB total, not in the APK.
+
+### Install the context binaries
+
+```bash
+adb push sub9_rope.bin /sdcard/Android/data/it.zonos3tts/files/models/npu/zac_sub9_rope.bin
+adb push head_v2.bin  /sdcard/Android/data/it.zonos3tts/files/models/npu/zac_head_v2.bin
+adb shell chmod 666 /sdcard/Android/data/it.zonos3tts/files/models/npu/zac_sub9_rope.bin \
+                                /sdcard/Android/data/it.zonos3tts/files/models/npu/zac_head_v2.bin
+adb shell chmod 775 /sdcard/Android/data/it.zonos3tts/files/models /sdcard/Android/data/it.zonos3tts/files/models/npu
+```
+
+(The `chmod` is needed when the folders were created by the adb shell: on some ROMs the app
+cannot even list a shell-created folder. The app's Models card should then read *NPU context
+binaries present in models/npu*; the private models folder `files/models/npu/` works too.)
+
+### Generate the context binaries
+
+The contexts are compiled **on the phone** with `qnn-context-binary-generator` from the
+rewritten vocoder ONNX (contexts compiled on a PC do not restore on the device). The complete
+procedure, with the graph rewrites, the QAIRT converter and the model-library build, is in
+[`tools/npu/README.md`](tools/npu/README.md). In short: cut the vocoder stages and iSTFT head
+subgraphs from the fp32 ONNX export, rewrite the RoPE and the iSTFT tail for the HTP, convert
+the two graphs to fp16 QNN model libraries, then on the phone:
+
+```sh
+./qnn-context-binary-generator --backend qnn/libQnnHtp.so --model libzac_sub9_rope.so \
+    --binary_file sub9_rope --output_dir ctx-cache
+./qnn-context-binary-generator --backend qnn/libQnnHtp.so --model libzac_head_v2.so \
+    --binary_file head_v2 --output_dir ctx-cache
+```
+
+The results are `ctx-cache/sub9_rope.bin` and `ctx-cache/head_v2.bin`; copy them to
+`models/npu/` under the two names above.
+
+### Switching and diagnostics
+
+The *Engine* card's **NPU (DSP) acceleration** switch stores the choice and sends a reload
+command to the running service; the next synthesis uses it. Switching back to CPU releases the
+DSP contexts (the service reloads the vocoder path). Diagnostics (`timing.log`) report
+`npu init: ...` and `npu FAIL: ...`; the *Engine* card also shows whether the contexts are
+present. Setting the environment variable `ZONOS3_NPU_DUMP` when starting the service dumps
+per-chunk tensors to the app's `files/npu_dbg/` (for development; off by default).
 
 ## Building from source
 
@@ -257,6 +383,16 @@ Prerequisites (Linux; macOS untested):
   rustup target add aarch64-linux-android
   ```
 
+Optional — **NPU (QNN) runtime** for the vocoder. Not committed to the repository
+(`qnn-runtime/` and `app/src/main/cpp/qnn-include/` are git-ignored); put the files from the
+QAIRT 2.52.0.261104 Community SDK where `qnn-runtime/README.md` describes:
+
+```
+qnn-runtime/arm64-v8a/{libQnnHtp.so, libQnnHtpV79Stub.so, libQnnSystem.so}
+qnn-runtime/dsp/libQnnHtpV79Skel.so
+app/src/main/cpp/qnn-include/QNN/*.h (+ System/)
+```
+
 Then:
 
 ```bash
@@ -265,19 +401,26 @@ Then:
 
 The script clones ZONOS3-Mini at the pinned commit this app was developed against,
 applies `patches/`, fetches the ONNX Runtime AAR, cross-compiles the core and the text
-normalizer (the Rust crate uses fat LTO — expect **~30 min** there), builds the JNI
-library, stages everything under `app/src/main/jniLibs/` and runs Gradle to produce
-`app/build/outputs/apk/release/app-release.apk`.
+normalizer (the Rust crate uses fat LTO — expect **~30 min** there), builds the JNI library,
+stages everything under `app/src/main/jniLibs/` and runs Gradle to produce
+`app/build/outputs/apk/release/app-release.apk`. If `qnn-runtime/` is present it also stages
+the Qualcomm libraries into `jniLibs` and the Hexagon skeleton into `assets/qnn/`; without
+it, the app builds CPU-only (the NPU code compiles against a stub, and the switch stays
+inert).
 
 Notes:
 
 - The release APK is signed with your debug keystore for now; set up a real release
   signature before distributing beyond testing.
-- The build is CPU-only (`GGML_VULKAN=OFF`): no Vulkan SDK or shader compiler needed.
+- The build is CPU-only for the language model (`GGML_VULKAN=OFF`): no Vulkan SDK or shader
+  compiler needed.
 - The upstream CMake applies its own `patches/*.patch` set to the pinned ggml submodule at
   configure time; our two patches on top are applied by `scripts/build.sh` before that.
-- Gradle quirk: after replacing native libraries, `app/build` is wiped (the script does
-  it) — otherwise stale `.so` files can survive packaging.
+- Gradle fetches the AndroidX/Material dependencies from Maven Central (network needed only
+  at build time); after replacing native libraries `app/build` is wiped (the script does it)
+  — otherwise stale `.so` files can survive packaging.
+- The prebuilt APK embeds the Qualcomm runtime libraries under Qualcomm's QAIRT SDK license;
+  the repository source tree does not (see `licenses/THIRD-PARTY-NOTICES.md`).
 
 ## Model files
 
@@ -286,7 +429,9 @@ Notes:
 | `backbone-ptq.gguf` | 663 MB | [Zyphra/ZONOS3-Mini](https://huggingface.co/Zyphra/ZONOS3-Mini) `gguf/backbone-ptq.gguf` (Apache-2.0) | the language model (Q4_0 experts / Q8_0 mixers) |
 | `zonos3-vocoder.onnx` + `.onnx.data` | 0.4 + 382 MB | this project's releases (built from the upstream decoder, Apache-2.0) | neural vocoder for ONNX Runtime, 8-bit block-quantized |
 | `zac-keep2.gguf` *(optional)* | 452 MB | upstream `gguf/zac-keep2.gguf` | ggml vocoder fallback (slower; only needed if you delete the ONNX files) |
-| `voices/<lang>/*.codes.npy` | ~250 KB each | bundled in the APK (30 voices) | speaker references |
+| `models/npu/zac_sub9_rope.bin` *(optional)* | 331 MB | generated on-device from the rewritten vocoder (see `tools/npu/`) | DSP vocoder stages, fp16 QNN context (SoC-specific) |
+| `models/npu/zac_head_v2.bin` *(optional)* | 74 MB | generated on-device from the rewritten vocoder (see `tools/npu/`) | DSP iSTFT head, fp16 QNN context (SoC-specific) |
+| `voices/<lang>/*.codes.npy` | ~250 KB each | 30 bundled in the APK; imported voices are added in-app | speaker references |
 
 The vocoder ONNX export was produced from the upstream `keep2_plain` decoder weights
 (static shape [1,10,112] codes → audio, iSTFT head materialized as real ONNX ops,
@@ -306,6 +451,12 @@ SNR on reference codes; the app fades phrase tails, which masks the residual dif
   voice whose folder matches the language, or set the language in the reader app.
 - **"Models missing"** — the files must sit *together* in one models folder (private or
   app-external). The setup screen shows the exact paths.
+- **NPU switch on but audio still uses the CPU vocoder** — open the *Engine* card: it says
+  whether the contexts are missing, and the diagnostics show `npu init:` / `npu FAIL:`.
+  Check that `models/npu/` holds both files (see the `chmod` lines above) and that the device
+  has a V79 Hexagon DSP; any failure falls back automatically, never blocks speech.
+- **NPU switch on, custom build** — `libQnnHtp.so` not found or `QnnDevice_create failed`
+  usually means the QAIRT libraries were not staged: put them in `qnn-runtime/` and rebuild.
 - **Diagnostics** — the setup screen shows the tail of `debug.log` and `timing.log`
   (also at `/sdcard/Android/data/it.zonos3tts/files/`); both rotate at 4 MB.
 
@@ -314,9 +465,11 @@ SNR on reference codes; the app fades phrase tails, which masks the residual dif
 - In-app voice recording & cloning (no PC needed)
 - Streaming synthesis (sentence-level pipelining is internal already; expose partial audio
   to the framework)
+- NPU: release the DSP contexts on memory pressure / idle, test other Snapdragon V79 SoCs,
+  optional in-app download of the contexts for the detected SoC
 - Investigate Adreno Vulkan again on a fixed driver, or int4 backbone variants
 - x86_64 build for emulators
-- Larger context/reading modes (the engine caps groups at ~30 s of audio per synthesis)
+- Larger context/reading modes (each sentence group is capped at 60 s of audio)
 
 ## License and credits
 
@@ -324,7 +477,11 @@ SNR on reference codes; the app fades phrase tails, which masks the residual dif
 - ZONOS3-Mini source: MIT by Zyphra; **model weights (including every voice and the
   vocoder): Apache-2.0** — see [licenses/THIRD-PARTY-NOTICES.md](licenses/THIRD-PARTY-NOTICES.md)
   for the full list (ggml, zyphra-textnorm/NeMo/CLDR, ONNX Runtime, …).
+- **Qualcomm QAIRT/QNN runtime libraries** (optional NPU path): proprietary Qualcomm
+  software under the Qualcomm QAIRT SDK license (QAIRT 2.52.0.261104 Community). They are
+  embedded in the prebuilt APK and release assets, not committed in the source tree.
 - Built on [Zyphra/ZONOS3-Mini](https://github.com/Zyphra/ZONOS3-Mini),
   [ggml](https://github.com/ggml-org/ggml),
-  [ONNX Runtime](https://github.com/microsoft/onnxruntime) and
-  [zyphra-textnorm](https://github.com/Zyphra/zyphra-textnorm). Thank you.
+  [ONNX Runtime](https://github.com/microsoft/onnxruntime),
+  [zyphra-textnorm](https://github.com/Zyphra/zyphra-textnorm) and (optional)
+  [Qualcomm QAIRT/QNN](https://www.qualcomm.com/products/ai-runtime). Thank you.

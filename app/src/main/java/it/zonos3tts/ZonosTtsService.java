@@ -37,11 +37,15 @@ public class ZonosTtsService extends TextToSpeechService {
     private static final String CH_SYNTH = "synthesis";
     private static final int NOTIF_READY = 1;
     private static final int NOTIF_SYNTH = 2;
-    /** Decode budget per sentence group (15 fps): 450 frames = 30 s of audio. */
-    private static final int MAX_FRAMES = 450;
+    /** Decode budget per sentence group (15 fps): 900 frames = 60 s of audio
+     *  (the model registry's own cap is 2000; groupSentences splits first anyway). */
+    private static final int MAX_FRAMES = 900;
     /** Sentences are grouped up to this many characters to keep first-audio latency low. */
     private static final int GROUP_CHARS = 220;
     private static final int GROUP_CHARS_UNSPACED = 100;
+
+    /** Extra command from the UI: re-apply engine settings (NPU mode) without a rebind. */
+    static final String ACTION_RELOAD = "it.zonos3tts.RELOAD_ENGINE";
 
     private static final Object ENGINE_LOCK = new Object();
     private static final ExecutorService SYNTH_POOL = Executors.newSingleThreadExecutor(r -> {
@@ -98,6 +102,24 @@ public class ZonosTtsService extends TextToSpeechService {
     }
 
     @Override public int onStartCommand(Intent intent, int flags, int startId) {
+        // MainActivity sends RELOAD_ENGINE after the user flips the NPU switch or imports
+        // a voice: apply the new settings to the already-running engine.
+        if (intent != null && ACTION_RELOAD.equals(intent.getAction())) {
+            MAINT_POOL.execute(() -> {
+                final ZonosEngine e = engine;
+                if (e == null) return;
+                catalog = VoiceCatalog.load(this, Models.activeDir(this));   // imported voices
+                if (Settings.npuRequested(this)) {
+                    final String err = Npu.prepare(e, this);
+                    Diag.log(this, err.isEmpty() ? "reload: npu ready"
+                            : "reload: npu not enabled (" + err + ")");
+                } else {
+                    e.setNpuMode(false);
+                    Diag.log(this, "reload: npu off (cpu vocoder)");
+                }
+                // a default-voice change is picked up by the next request (switchVoice)
+            });
+        }
         return START_STICKY;
     }
 
@@ -107,7 +129,7 @@ public class ZonosTtsService extends TextToSpeechService {
             if (engine != null) return;
             final Models.Location loc = Models.locate(this);
             catalog = VoiceCatalog.load(this, Models.activeDir(this));
-            final VoiceCatalog.Voice first = catalog.initial();
+            final VoiceCatalog.Voice first = preferredVoice(catalog);
             if (!loc.complete() || first == null) {
                 Diag.log(this, "initEngine: not ready (backbone=" + (loc.backbone != null)
                         + " vocoder=" + (loc.vocoder != null) + " voices=" + catalog.voices.size() + ")");
@@ -125,6 +147,9 @@ public class ZonosTtsService extends TextToSpeechService {
                 engine = e;
                 loadedVoice = first.name;
                 loadedCodesPath = first.file.getAbsolutePath();
+                final String npuErr = Npu.prepare(e, this);
+                Diag.log(this, npuErr.isEmpty() ? "initEngine: npu ready"
+                        : "initEngine: npu not enabled (" + npuErr + ")");
             } else {
                 e.free();
             }
@@ -231,8 +256,19 @@ public class ZonosTtsService extends TextToSpeechService {
             }
             final VoiceCatalog cat = catalog;
             final String reqLang = VoiceCatalog.requestLanguage(request.getLanguage(), request.getCountry());
-            final VoiceCatalog.Voice voice = cat.resolve(request.getVoiceName(), reqLang);
+            // the requested voice when the client asks for one, else the user's default pick,
+            // else the catalog default for the language
+            VoiceCatalog.Voice voice = null;
+            if (request.getVoiceName() != null) voice = cat.find(request.getVoiceName());
+            if (voice == null) voice = preferredVoice(cat);
+            if (voice == null) voice = cat.resolve(null, reqLang);
+            if (voice == null) {
+                Diag.log(this, "no voice available");
+                callback.error(TextToSpeech.ERROR);
+                return;
+            }
             switchVoice(e, voice);
+            e.setNpuMode(Settings.npuRequested(this));
 
             final long t0 = System.currentTimeMillis();
             notifyStart(text);
@@ -315,6 +351,16 @@ public class ZonosTtsService extends TextToSpeechService {
             e = engine;
         }
         return e;
+    }
+
+    /** The voice to keep loaded: the user's default pick when valid, else the catalog default. */
+    private VoiceCatalog.Voice preferredVoice(VoiceCatalog cat) {
+        final String pref = Settings.defaultVoiceName(this);
+        if (!pref.isEmpty()) {
+            final VoiceCatalog.Voice v = cat.find(pref);
+            if (v != null) return v;
+        }
+        return cat.initial();
     }
 
     /** The prefix cache belongs to one voice: switching costs one prefix prefill (~2-4 s). */
